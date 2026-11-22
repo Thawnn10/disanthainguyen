@@ -846,21 +846,11 @@ Với giá trị tiêu biểu, Lễ hội Đền Lục Giáp xã Đắc Phong (P
        4. DANH MỤC ÂM THANH DI SẢN
        ══════════════════════════════════════════════════════════════ */
     var AUDIO_CATALOG = {
-        'hatthen': 'audio/hatthen.mp3',
-        'soongco': 'audio/soongco.mp3',
-        'luoncoi': 'audio/luoncoi.mp3',
-        'paodung': 'audio/paodung.mp3',
-        'saunhi': 'audio/saunhi.mp3',
-        'sloonghao': 'audio/sloonghao.mp3',
-        'luonsluot': 'audio/luonsluot.mp3',
-        'phongslu': 'audio/phongslu.mp3',
-        'moitrau': 'audio/moitrau.mp3',
         'hatru': 'audio/hatru.mp3',
-        'hatvan': 'audio/hatvan.mp3',
-        'nanghai': 'audio/nanghai.mp3',
-        'khenmong': 'audio/khenmong.mp3',
-        'saomong': 'audio/saomong.mp3',
-        'trongdong': 'audio/trongdong.mp3'
+        'hatthen': 'audio/hatthen.mp3',
+        'luonsluot': 'audio/luonsluot.mp3',
+        'paodung': 'audio/paodung.mp3',
+        'soongco': 'audio/soongco.mp3'
     };
 
     /* ══════════════════════════════════════════════════════════════
@@ -984,18 +974,11 @@ Với giá trị tiêu biểu, Lễ hội Đền Lục Giáp xã Đắc Phong (P
         if (/hát\s+múa|múa|nhảy|nhảy\s+múa/i.test(name)) return null;
 
         var n = norm(name);
-        if (/\bthen\b/.test(n)) return AUDIO_CATALOG['hatthen'];
-        if (/soong co/.test(n)) return AUDIO_CATALOG['soongco'];
-        if (/luon coi/.test(n)) return AUDIO_CATALOG['luoncoi'];
-        if (/luon sluong|luon suong/.test(n)) return AUDIO_CATALOG['luonsluot'];
-        if (/pa dung|pao dung|pa\s*dung/.test(n)) return AUDIO_CATALOG['paodung'];
-        if (/sau nhi/.test(n)) return AUDIO_CATALOG['saunhi'];
-        if (/phong slu/.test(n)) return AUDIO_CATALOG['phongslu'];
-        if (/moi trau/.test(n)) return AUDIO_CATALOG['moitrau'];
         if (/hat ru/.test(n)) return AUDIO_CATALOG['hatru'];
-        if (/hat van/.test(n)) return AUDIO_CATALOG['hatvan'];
-        if (/nang hai/.test(n)) return AUDIO_CATALOG['nanghai'];
-        if (/hat sli|hat vi/.test(n)) return AUDIO_CATALOG['luonsluot'];
+        if (/\bthen\b/.test(n)) return AUDIO_CATALOG['hatthen'];
+        if (/luon sluong|luon suong|luon sluot/.test(n)) return AUDIO_CATALOG['luonsluot'];
+        if (/pa dung|pao dung/.test(n)) return AUDIO_CATALOG['paodung'];
+        if (/soong co/.test(n)) return AUDIO_CATALOG['soongco'];
         return null;
     }
 
