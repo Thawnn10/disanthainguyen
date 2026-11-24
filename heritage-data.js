@@ -76,7 +76,7 @@
             imageCaption: 'Múa Tắc Xình',
             imageSources: [
                 'Múa tra mố. Ảnh: Theo Hồ sơ di sản',
-                'Ảnh tử video do nhóm nghiên cứu trải nghiệm, Địa điểm biểu diễn ở Bảo tàng các dân tộc Việt Nam Nghệ nhân biểu diễn ở Tức Tranh'
+                'Ảnh từ video do nhóm nghiên cứu trải nghiệm, Địa điểm biểu diễn ở Bảo tàng các dân tộc Việt Nam Nghệ nhân biểu diễn ở Tức Tranh'
             ],
             hasVideo: true,
             sourceDoc: 'Tư liệu về 46 DSVH phi VT của Thái Nguyên.docx — tr.5'
