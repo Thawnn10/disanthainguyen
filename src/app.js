@@ -13,6 +13,7 @@ import { cors } from 'hono/cors';
 import {
     getPrimaryModel,
     getFallbackModels,
+    DEFAULT_BACKUP_AI_CHAT_URL,
     REQUEST_LIMITS,
     OVERLOAD_USER_MESSAGE
 } from './config.js';
@@ -52,6 +53,83 @@ import {
     registerContributionAndAdminRoutes,
     handleContributionAndAdminRequest
 } from './contributions.js';
+
+async function forwardToBackupAiChat({ reqUrl, failoverHopHeader, payload, env, fetchImpl }) {
+    if (failoverHopHeader) return null;
+
+    const backupUrl = (
+        env?.BACKUP_AI_CHAT_URL !== undefined
+            ? String(env.BACKUP_AI_CHAT_URL)
+            : DEFAULT_BACKUP_AI_CHAT_URL
+    ).trim();
+    if (!backupUrl) return null;
+
+    try {
+        if (new URL(backupUrl).origin === new URL(reqUrl).origin) {
+            return null;
+        }
+    } catch (_) {
+        return null;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+    try {
+        const res = await fetchImpl(backupUrl, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'x-ai-failover-hop': '1'
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal
+        });
+        if (!res.ok) {
+            await res.body?.cancel?.();
+            return null;
+        }
+        const data = await res.json();
+        if (data && data.ok !== false && (data.reply || data.answer)) {
+            return { data, targetUrl: backupUrl };
+        }
+        return null;
+    } catch (_) {
+        return null;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
+
+function buildDegradedRagAnswer(matchedRecords = []) {
+    if (!matchedRecords.length) {
+        return OVERLOAD_USER_MESSAGE;
+    }
+    const items = matchedRecords.slice(0, 3).map((rec) => {
+        const meta = [
+            rec.level ? `Cấp độ: ${rec.level}` : '',
+            rec.year ? `Năm ghi danh: ${rec.year}` : '',
+            rec.category ? `Loại hình: ${rec.category}` : '',
+            rec.decision ? `Quyết định: ${rec.decision}` : '',
+            Array.isArray(rec.locations) && rec.locations.length > 0
+                ? `Địa bàn: ${rec.locations.join(', ')}`
+                : ''
+        ].filter(Boolean);
+
+        const firstPara = String(rec.description || '')
+            .split(/\n\s*\n/)[0]
+            .replace(/\s+/g, ' ')
+            .trim();
+        const snippet = firstPara.length > 450 ? `${firstPara.slice(0, 447).trimEnd()}...` : firstPara;
+
+        return [
+            `**${rec.name}**`,
+            meta.length ? meta.map(m => `- ${m}`).join('\n') : '',
+            snippet
+        ].filter(Boolean).join('\n');
+    });
+
+    return `Dưới đây là thông tin từ hồ sơ di sản văn hóa phi vật thể tỉnh Thái Nguyên:\n\n${items.join('\n\n')}`;
+}
 
 export function createHeritageApp(options = {}) {
     const customFetch = options.fetchImpl || fetch;
@@ -321,30 +399,82 @@ export function createHeritageApp(options = {}) {
 
             return c.json(responsePayload, 200);
         } catch (err) {
-            const httpStatus = err.httpStatus || 503;
-            const userErrorMessage =
-                err.code === 'NO_API_KEYS' || err.code === 'MODEL_UNAVAILABLE' || err.code === 'BAD_REQUEST_400'
-                    ? err.message
-                    : OVERLOAD_USER_MESSAGE;
+            if (err.httpStatus === 400 || err.code === 'BAD_REQUEST_400') {
+                return c.json({
+                    ok: false,
+                    error: err.message,
+                    answer: err.message,
+                    reply: err.message,
+                    sources: [],
+                    matchedHeritage,
+                    confidence: 'low',
+                    confidenceReason: err.message || 'Yêu cầu gửi tới Gemini API không hợp lệ (400 Bad Request).',
+                    searchPerformed: false,
+                    usedDataset,
+                    model: configuredModel,
+                    requestId,
+                    createdAt,
+                    elapsedMs: Date.now() - t0
+                }, 400);
+            }
+
+            const backupPayload = {
+                message,
+                ...(history.length > 0 ? { history } : {}),
+                ...(context?.heritageId ? { context } : {})
+            };
+            const backupResult = await forwardToBackupAiChat({
+                reqUrl: c.req.url,
+                failoverHopHeader: c.req.header('x-ai-failover-hop'),
+                payload: backupPayload,
+                env,
+                fetchImpl: customFetch
+            });
+
+            if (backupResult) {
+                const { data: backupData, targetUrl } = backupResult;
+                const answerText = backupData.answer || backupData.reply;
+                const replyText = backupData.reply || backupData.answer;
+                const failoverResponse = {
+                    ...backupData,
+                    ok: true,
+                    answer: answerText,
+                    reply: replyText,
+                    failoverUsed: true,
+                    failoverTarget: targetUrl,
+                    requestId,
+                    createdAt,
+                    elapsedMs: Date.now() - t0
+                };
+                if (cacheKey && backupData.confidence !== 'low') {
+                    await setCachedResponse(cacheKey, failoverResponse, env);
+                }
+                return c.json(failoverResponse, 200);
+            }
+
+            const degradedAnswer = buildDegradedRagAnswer(ragResult.matchedRecords);
+            const sources = buildCombinedSources([], ragResult.matchedRecords);
+            const confidence = ragResult.matchedRecords.length > 0 ? 'medium' : 'low';
+            const reply = formatReplyForFrontendChat(degradedAnswer, sources, { intentInfo, confidence });
 
             return c.json({
-                ok: false,
-                error: userErrorMessage,
-                answer: userErrorMessage,
-                reply: userErrorMessage,
-                sources: [],
+                ok: true,
+                degraded: true,
+                aiGenerated: false,
+                failoverAttempted: true,
+                answer: degradedAnswer,
+                reply,
+                sources,
                 matchedHeritage,
-                confidence: 'low',
-                confidenceReason: err.code === 'ALL_KEYS_EXHAUSTED'
-                    ? 'Tất cả API key hiện tại đều đang đạt giới hạn truy cập hoặc tạm thời quá tải.'
-                    : (err.message || 'Lỗi kết nối dịch vụ Gemini API.'),
+                confidence,
+                confidenceReason: 'Hệ thống AI tạm quá tải và máy chủ dự phòng không phản hồi; trả lời bằng dữ liệu di sản nội bộ.',
                 searchPerformed: false,
                 usedDataset,
                 model: configuredModel,
                 requestId,
                 createdAt,
                 elapsedMs: Date.now() - t0
-            }, httpStatus);
+            }, 200);
         }
     }
 

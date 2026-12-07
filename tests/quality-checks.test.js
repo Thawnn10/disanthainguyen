@@ -35,7 +35,8 @@ import { discoverApiKeys, classifyGeminiError } from '../src/api-key-manager.js'
 import { validateAndSanitizeInput } from '../src/security.js';
 import { createHeritageApp, handleWorkerFetch } from '../src/app.js';
 import { hashPasswordPBKDF2 } from '../src/contributions.js';
-import { OVERLOAD_USER_MESSAGE } from '../src/config.js';
+import { DEFAULT_BACKUP_AI_CHAT_URL, OVERLOAD_USER_MESSAGE } from '../src/config.js';
+import { onRequest as pagesProxyOnRequest } from '../functions/api/[[path]].js';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -418,7 +419,7 @@ test('Nhóm E.5: Xoay vòng 9 Gemini API Key khi gặp lỗi 429/401/503 và tr�
   assert.ok(!JSON.stringify(body).includes('AIzaSyTestKey'), 'Tuyệt đối không lộ API key trong JSON response');
 });
 
-test('Nhóm E.6: Khi tất cả các API Key đều gặp lỗi 429/503 -> Trả về đúng thông báo quá tải quy định', async () => {
+test('Nhóm E.6: Khi tất cả các API Key và máy chủ dự phòng đều lỗi -> Trả về HTTP 200 degraded từ dữ liệu nội bộ (không bao giờ trả 503)', async () => {
   const testEnv = {
     GEMINI_MODEL: 'gemini-3.8-flash',
     GEMINI_API_KEY_1: 'AIzaSyExhaustedKey0000000000000000001',
@@ -442,14 +443,13 @@ test('Nhóm E.6: Khi tất cả các API Key đều gặp lỗi 429/503 -> Trả
     testEnv
   );
 
-  assert.equal(res.status, 503);
+  assert.equal(res.status, 200);
   const body = await res.json();
-  assert.equal(body.answer, OVERLOAD_USER_MESSAGE);
-  assert.equal(body.reply, OVERLOAD_USER_MESSAGE);
-  assert.equal(
-    body.answer,
-    'Hệ thống AI hiện đang tạm quá tải hoặc đạt giới hạn truy cập. Vui lòng thử lại sau.'
-  );
+  assert.equal(body.ok, true);
+  assert.equal(body.degraded, true);
+  assert.equal(body.aiGenerated, false);
+  assert.ok(body.reply.includes('Chữ Nôm của người Dao'), 'Phải trả về dữ liệu di sản nội bộ khi cả AI chính và dự phòng đều lỗi');
+  assert.ok(!JSON.stringify(body).includes('AIzaSyExhaustedKey'));
 });
 
 test('Nhóm E.7: shouldUseGoogleSearch tắt Search không cần thiết cho câu hỏi nội bộ khớp mạnh, giữ Search cho câu hỏi pháp lý/bảo tồn/sáp nhập', () => {
@@ -1091,5 +1091,169 @@ test('Nhóm F.2: Durable Object GEMINI_EXECUTOR chỉ được gọi cho các en
   const contribRes = await handleWorkerFetch(contribReq, testEnv, {});
   assert.equal(contribRes.status, 201);
   assert.equal(doCalledCount, 1, 'POST /api/contributions không được gọi sang GEMINI_EXECUTOR');
+});
+
+test('Nhóm E.13: Khi model chính báo 503 high demand -> Chuyển ngay sang fallback model sau 1 lần thử thay vì đốt hết 9 key', async () => {
+  const testEnv = {
+    GEMINI_MODEL: 'gemini-3.8-flash-test',
+    GEMINI_FALLBACK_MODELS: 'gemini-3.5-flash-lite,gemini-3.1-flash-lite',
+    GEMINI_API_KEY_1: 'AIzaSyOverloadKey000000000000000001',
+    GEMINI_API_KEY_2: 'AIzaSyOverloadKey000000000000000002',
+    GEMINI_API_KEY_3: 'AIzaSyOverloadKey000000000000000003',
+    GEMINI_API_KEY_4: 'AIzaSyOverloadKey000000000000000004',
+    GEMINI_API_KEY_5: 'AIzaSyOverloadKey000000000000000005',
+    GEMINI_API_KEY_6: 'AIzaSyOverloadKey000000000000000006',
+    GEMINI_API_KEY_7: 'AIzaSyOverloadKey000000000000000007',
+    GEMINI_API_KEY_8: 'AIzaSyOverloadKey000000000000000008',
+    GEMINI_API_KEY_9: 'AIzaSyOverloadKey000000000000000009',
+  };
+
+  let primaryCalls = 0;
+  const mockFetch = async (_url, init) => {
+    const reqJson = JSON.parse(init.body);
+    if (reqJson.model === 'gemini-3.8-flash-test') {
+      primaryCalls += 1;
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 503,
+            message: 'gemini-3.8-flash-test is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.',
+          },
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        id: 'inter_fast_switch_ok',
+        steps: [
+          {
+            type: 'model_output',
+            content: [{ type: 'text', text: '**Hát Then** là di sản văn hóa phi vật thể đại diện của nhân loại.', annotations: [] }],
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  };
+
+  const app = createHeritageApp({ fetchImpl: mockFetch });
+  const res = await app.request(
+    'http://localhost/api/chat',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.122' },
+      body: JSON.stringify({ message: 'Hát Then là gì?' }),
+    },
+    testEnv
+  );
+
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(primaryCalls, 1, 'Phải chuyển ngay sang fallback model sau 1 lỗi 503 high demand của model chính');
+  assert.equal(body.model, 'gemini-3.5-flash-lite');
+});
+
+test('Nhóm E.14: Khi mọi Gemini key lỗi 503 -> Worker lập tức chuyển hướng sang Kira backup và trả về 200', async () => {
+  const testEnv = {
+    GEMINI_MODEL: 'gemini-3.8-flash',
+    GEMINI_FALLBACK_MODELS: 'gemini-3.5-flash-lite',
+    GEMINI_API_KEY_1: 'AIzaSyFailoverKey0000000000000000001',
+    GEMINI_API_KEY_2: 'AIzaSyFailoverKey0000000000000000002',
+  };
+
+  let backupCalledUrl = null;
+  let backupHopHeader = null;
+
+  const mockFetch = async (url, init) => {
+    const urlStr = String(url);
+    if (urlStr === DEFAULT_BACKUP_AI_CHAT_URL) {
+      backupCalledUrl = urlStr;
+      backupHopHeader = init?.headers?.['x-ai-failover-hop'] || null;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          provider: 'kira',
+          model: 'kira-3.5-flash',
+          answer: 'Chữ Nôm của người Tày được ghi danh theo Quyết định 2684/QĐ-BVHTTDL.',
+          reply: 'Chữ Nôm của người Tày được ghi danh theo Quyết định 2684/QĐ-BVHTTDL.',
+          confidence: 'high',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({ error: { code: 503, message: 'Service temporarily unavailable (overloaded).' } }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    );
+  };
+
+  const app = createHeritageApp({ fetchImpl: mockFetch });
+  const res = await app.request(
+    'http://localhost/api/chat',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.121' },
+      body: JSON.stringify({ message: 'Chữ Nôm của người Tày là gì?' }),
+    },
+    testEnv
+  );
+
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(backupCalledUrl, DEFAULT_BACKUP_AI_CHAT_URL);
+  assert.equal(backupHopHeader, '1');
+  assert.equal(body.failoverUsed, true);
+  assert.equal(body.provider, 'kira');
+  assert.ok(body.reply.includes('2684/QĐ-BVHTTDL'));
+});
+
+test('Nhóm E.15: Pages Proxy (functions/api/[[path]].js) chuyển hướng ngay sang Kira backup khi backend chính trả 503', async () => {
+  const originalFetch = globalThis.fetch;
+  const calledUrls = [];
+
+  globalThis.fetch = async (input) => {
+    const req = input instanceof Request ? input : new Request(input);
+    calledUrls.push(req.url);
+    if (req.url.startsWith('https://disanthainguyen-backendd.tathanh72727.workers.dev/')) {
+      return new Response(JSON.stringify({ ok: false, error: 'overloaded' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (req.url === DEFAULT_BACKUP_AI_CHAT_URL) {
+      assert.equal(req.headers.get('x-ai-failover-hop'), '1');
+      const bodyJson = await req.json();
+      assert.equal(bodyJson.message, 'Múa Tắc Xình là gì?');
+      return new Response(
+        JSON.stringify({ ok: true, provider: 'kira', reply: 'Múa Tắc Xình là di sản của người Sán Chay.' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected URL: ${req.url}`);
+  };
+
+  try {
+    const res = await pagesProxyOnRequest({
+      request: new Request('https://disanthainguyen.pages.dev/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: 'Múa Tắc Xình là gì?' }),
+      }),
+      env: {},
+    });
+
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.provider, 'kira');
+    assert.deepEqual(calledUrls, [
+      'https://disanthainguyen-backendd.tathanh72727.workers.dev/api/chat',
+      DEFAULT_BACKUP_AI_CHAT_URL,
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 

@@ -5,6 +5,8 @@
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 export const DEFAULT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+export const DEFAULT_BACKUP_AI_CHAT_URL =
+    'https://feature-kira-provider-3-3-0-disanthainguyen-backendd.tathanh72727.workers.dev/api/chat';
 
 export const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com';
 export const GEMINI_API_VERSION = 'v1beta';
@@ -18,7 +20,7 @@ export const REQUEST_LIMITS = {
     MAX_RAG_RECORDS_DETAILED: 6,         // Tối đa 6 bản ghi chi tiết đầy đủ đưa vào context
     MAX_RAG_RECORDS_SUMMARY: 46,         // Tối đa 46 bản ghi dạng tóm tắt khi hỏi danh sách tổng hợp
     MAX_CONTEXT_CHARS: 24000,            // Giới hạn ký tự cho RAG context để tối ưu token
-    GEMINI_TIMEOUT_MS: 16000,            // Timeout mỗi lần gọi Gemini API (16s để tránh treo lâu khi key/model chậm)
+    GEMINI_TIMEOUT_MS: 12000,            // Timeout mỗi lần gọi Gemini API (12s để giữ ngân sách chuyển dự phòng)
     MAX_SUBREQUESTS_PER_REQUEST: 45,     // An toàn dưới giới hạn 50 subrequests của Cloudflare Workers
     RATE_LIMIT_MAX_REQUESTS: 25,         // Giới hạn 25 requests / phút / IP
     RATE_LIMIT_WINDOW_MS: 60 * 1000,     // Cửa sổ 60 giây

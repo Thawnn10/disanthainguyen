@@ -15,6 +15,7 @@ import {
     getInteractionsEndpoint,
     getGenerateContentEndpoint,
     GEMINI_INTERACTIONS_REVISION,
+    COOLDOWN_CONFIG,
     REQUEST_LIMITS,
     OVERLOAD_USER_MESSAGE
 } from './config.js';
@@ -30,6 +31,8 @@ import {
     extractFromInteractionsResponse,
     extractFromGenerateContentResponse
 } from './citation-extractor.js';
+
+const memoryModelOverloadUntil = new Map(); // modelName -> timestamp
 
 /**
  * Chuyển đổi lịch sử hội thoại + câu hỏi hiện tại (kèm RAG context) sang định dạng `steps` của Interactions API
@@ -167,7 +170,8 @@ async function callGenerateContentFallback({
     augmentedPrompt,
     useSearch,
     env,
-    fetchImpl = fetch
+    fetchImpl = fetch,
+    timeoutMs = REQUEST_LIMITS.GEMINI_TIMEOUT_MS
 }) {
     const endpoint = getGenerateContentEndpoint(modelName, env);
     const contents = [];
@@ -276,7 +280,10 @@ export async function executeGeminiResearch({
     const deadKeyIndices = new Set();
     const unsupportedModels = new Set();
     const searchBlockedModels = new Set();
+    const transientFailuresByModel = new Map();
     const attemptLogs = [];
+    const startedAt = Date.now();
+    const maxTotalMs = 15000;
 
     let subrequestsCount = 0;
     const plainSweepNeed = keyDescriptors.length * Math.max(1, modelsToTry.length);
@@ -296,6 +303,7 @@ export async function executeGeminiResearch({
     const searchPasses = wantSearch ? [true, false] : [false];
 
     for (const passUseSearch of searchPasses) {
+        if (Date.now() - startedAt >= maxTotalMs) break;
         if (!passUseSearch && wantSearch && !searchUnavailableReason) {
             const lastPass1Failure = [...attemptLogs].reverse().find(item => item.useSearch);
             searchUnavailableReason =
@@ -308,9 +316,14 @@ export async function executeGeminiResearch({
         // Ưu tiên quét các key chưa cooldown trên toàn bộ các model trước (includeRateLimited=false),
         // tránh việc 1 model vừa hết 20 RPD làm chậm các request tiếp theo trước khi chuyển sang fallback model.
         for (const includeRateLimited of [false, true]) {
+            if (Date.now() - startedAt >= maxTotalMs) break;
             for (const modelName of modelsToTry) {
+                if (Date.now() - startedAt >= maxTotalMs) break;
                 if (subrequestsCount >= currentPassLimit) break;
                 if (unsupportedModels.has(modelName)) continue;
+                if (!includeRateLimited && (memoryModelOverloadUntil.get(modelName) || 0) > Date.now()) {
+                    continue;
+                }
 
                 if (passUseSearch && (searchBlockedModels.has(modelName) || isModelSearchTemporarilyBlocked(modelName))) {
                     continue;
@@ -326,6 +339,7 @@ export async function executeGeminiResearch({
                 if (rotationPlan.length === 0) continue;
 
                 for (const keyDesc of rotationPlan) {
+                    if (Date.now() - startedAt >= maxTotalMs) break;
                     if (subrequestsCount >= currentPassLimit) break;
                     if (unsupportedModels.has(modelName)) break;
                     if (passUseSearch && searchBlockedModels.has(modelName)) break;
@@ -375,6 +389,7 @@ export async function executeGeminiResearch({
                     }
 
                     markKeySuccess(keyDesc, modelName, passUseSearch);
+                    memoryModelOverloadUntil.delete(modelName);
 
                     return {
                         ...result,
@@ -426,7 +441,26 @@ export async function executeGeminiResearch({
                         break; // Chuyển sang model tiếp theo
                     }
 
-                    // Với 429, 500, 502, 503, Timeout, Network Error -> xoay sang key tiếp theo trong rotationPlan
+                    const isModelOverload503 =
+                        classified.status === 503 &&
+                        /high demand|overloaded|temporarily unavailable|capacity/i.test(err?.message || '');
+                    const isTransientServerErr =
+                        classified.status === 500 ||
+                        classified.status === 502 ||
+                        classified.status === 503 ||
+                        classified.category === 'TIMEOUT' ||
+                        classified.category === 'NETWORK_ERROR';
+                    if (isTransientServerErr) {
+                        const count = (transientFailuresByModel.get(modelName) || 0) + 1;
+                        transientFailuresByModel.set(modelName, count);
+                        // Quá tải ở cấp model: chuyển sang model dự phòng ngay thay vì lặp hết mọi key
+                        if (isModelOverload503 || count >= 2) {
+                            memoryModelOverloadUntil.set(modelName, Date.now() + COOLDOWN_CONFIG.SERVER_ERROR_MS);
+                            break;
+                        }
+                    }
+
+                    // Với 429 hoặc lỗi key đơn lẻ -> xoay sang key tiếp theo trong rotationPlan
                 }
             }
             }

@@ -2047,6 +2047,7 @@
     const chatSend = document.getElementById('chat-send'), chatMinimize = document.getElementById('chat-minimize');
     const chatClose = document.getElementById('chat-close'), chatHeader = chatWindow.querySelector('.chat-header');
     const API_URL = 'https://disanthainguyen-backendd.tathanh72727.workers.dev/api/chat';
+    const FALLBACK_API_URL = 'https://feature-kira-provider-3-3-0-disanthainguyen-backendd.tathanh72727.workers.dev/api/chat';
     const FAB_POS_KEY = 'chatFabPos_v1';
     let isOpen = false, firstOpen = true, isLoading = false, lastChatToggleAt = 0;
 
@@ -2196,6 +2197,22 @@
     function scrollToBottom() { chatBody.scrollTop = chatBody.scrollHeight; }
     const SEND_COOLDOWN_MS = 4000;
     let lastSendAt = 0, cooldownTimer = null;
+    async function postChat(url, payload, timeoutMs) {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        try {
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: payload,
+                ...(controller ? { signal: controller.signal } : {})
+            });
+            const data = await res.json().catch(() => null);
+            return { res, data };
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
     async function sendMessage() {
         const text = chatInput.value.trim();
         if (!text || isLoading) return;
@@ -2205,12 +2222,25 @@
         addMessage('user', text); chatInput.value = '';
         isLoading = true; chatSend.disabled = true; showTyping();
         const sendStartTime = Date.now();
+        const payload = JSON.stringify({ message: text });
+        const isValid = (r) => Boolean(r && r.res.ok && r.data && r.data.ok !== false && (r.data.reply || r.data.answer));
+        const isClientError = (r) => Boolean(r && (r.res.status === 400 || r.res.status === 413) && r.data && r.data.error);
         try {
-            const res = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text }) });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
+            let result = null;
+            try {
+                result = await postChat(API_URL, payload, 15000);
+            } catch (_) {
+                result = null;
+            }
+            if (!isValid(result) && !isClientError(result)) {
+                result = await postChat(FALLBACK_API_URL, payload, 25000);
+            }
+            if (!result || (!result.res.ok && !(result.data && result.data.error))) {
+                throw new Error('HTTP ' + (result ? result.res.status : 'NETWORK'));
+            }
+            const data = result.data;
             removeTyping();
-            if (data && data.reply) addMessage('ai', data.reply);
+            if (data && (data.reply || data.answer)) addMessage('ai', data.reply || data.answer);
             else if (data && data.error) addMessage('ai', '⚠️ ' + data.error);
             else addMessage('ai', 'Xin lỗi, tôi chưa nhận được phản hồi phù hợp.');
         } catch (err) {

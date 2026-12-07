@@ -17,6 +17,7 @@
  */
 
 const DEFAULT_WORKER_ORIGIN = 'https://disanthainguyen-backendd.tathanh72727.workers.dev';
+const BACKUP_AI_CHAT_URL = 'https://feature-kira-provider-3-3-0-disanthainguyen-backendd.tathanh72727.workers.dev/api/chat';
 
 export async function onRequest(context) {
     const { request, env } = context;
@@ -38,15 +39,39 @@ export async function onRequest(context) {
     const method = request.method.toUpperCase();
     const hasBody = method !== 'GET' && method !== 'HEAD';
     const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
+    const isAiChatPost = method === 'POST' && (incomingUrl.pathname === '/api/chat' || incomingUrl.pathname === '/api/heritage/ask');
 
     const upstreamReq = new Request(targetUrl, {
         method,
         headers,
-        body: bodyBuffer,
+        body: bodyBuffer ? bodyBuffer.slice(0) : undefined,
         redirect: 'manual'
     });
 
-    const upstreamRes = await fetch(upstreamReq);
+    let upstreamRes = null;
+    try {
+        upstreamRes = await fetch(upstreamReq);
+    } catch (err) {
+        if (!isAiChatPost) throw err;
+    }
+
+    if (
+        isAiChatPost &&
+        !request.headers.get('x-ai-failover-hop') &&
+        (!upstreamRes || upstreamRes.status >= 500 || upstreamRes.status === 429 || upstreamRes.status === 408)
+    ) {
+        await upstreamRes?.body?.cancel?.();
+        const backupUrl = (env && env.BACKUP_AI_CHAT_URL ? String(env.BACKUP_AI_CHAT_URL) : BACKUP_AI_CHAT_URL).trim();
+        const backupHeaders = new Headers(headers);
+        backupHeaders.set('x-ai-failover-hop', '1');
+        upstreamRes = await fetch(new Request(backupUrl, {
+            method: 'POST',
+            headers: backupHeaders,
+            body: bodyBuffer ? bodyBuffer.slice(0) : undefined,
+            redirect: 'manual'
+        }));
+    }
+
     const resHeaders = new Headers(upstreamRes.headers);
 
     return new Response(upstreamRes.body, {
